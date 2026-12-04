@@ -16,11 +16,14 @@ def run_training_loop(
     grad_accum_steps: int,
     optimizer,
     model_for_clip: torch.nn.Module,
-    micro_step,           
-    on_step,              
-    checkpoint_fn,      
-    eval_fn=None,         
-) -> None:
+    micro_step,
+    on_step,
+    checkpoint_fn,
+    eval_fn=None,
+) -> dict:
+    
+    total_tokens_processed = 0
+    last_loss = 0.0
     
     for step in range(start_step, max_steps):
         start_time = time.time()
@@ -48,6 +51,10 @@ def run_training_loop(
         avg_loss = accumulated_loss / grad_accum_steps
         avg_metrics = {k: v / grad_accum_steps for k, v in accumulated_metrics.items()}
         
+        # Копим статистику для манифеста
+        last_loss = avg_loss
+        total_tokens_processed += int(avg_metrics.get("tokens", 0))
+        
         # 3. Clip и Step
         grad_norm = torch.nn.utils.clip_grad_norm_(
             model_for_clip.parameters(), max_norm=grad_clip_norm
@@ -56,7 +63,7 @@ def run_training_loop(
         
         elapsed = time.time() - start_time
         
-        # 4. Логирование (внешняя функция)
+        # 4. Логирование
         on_step(step, avg_loss, lr, grad_norm.item(), elapsed, avg_metrics)
         
         # 5. Чекпоинты и Eval
@@ -65,3 +72,10 @@ def run_training_loop(
         
         if eval_fn is not None and step % eval_interval == 0 and step > 0:
             eval_fn(step)
+            
+    # Возвращаем итоги
+    return {
+        "total_tokens": total_tokens_processed,
+        "final_loss": last_loss,
+        "total_steps": max_steps,
+    }

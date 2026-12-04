@@ -1,13 +1,11 @@
-import logging
 import math
 import time
 from pathlib import Path
-from torch.utils.data import DataLoader
 import torch
 import numpy as np
 import mlflow
+from torch.utils.data import DataLoader
 
-from src.common.config import get_config
 from src.common.device import resolve_device, get_device_info
 from src.model.build_model import build_model
 from src.train.optimizer import build_optimizer
@@ -17,33 +15,14 @@ from src.train.pt_train.eval_step import eval_step
 from src.train.loop import run_training_loop
 from src.dataloader.pt_dataloader import PackedLLMDataset
 
-
-def setup_mlflow(env, config, run_name, stage="pt"):
-    """Простая инициализация MLflow."""
-    db_path = (env.mlflow_dir / "mlflow.db").resolve()   # E:\AI_project\llm\outputs\mlflow\mlflow.db
-    db_path.parent.mkdir(parents=True, exist_ok=True)    # sqlite не создаёт папки сам
-
-    mlflow.set_tracking_uri(f"sqlite:///{db_path.as_posix()}")
-    # → sqlite:///E:/AI_project/llm/outputs/mlflow/mlflow.db
-
-    mlflow.start_run(run_name=run_name)
-    mlflow.set_tags({"stage": stage})
-    mlflow.log_params({
-        "hidden_size": config.model.model.hidden_size,
-        "num_layers": config.model.model.num_layers,
-        "vocab_size": config.model.model.vocab_size,
-        "max_len": config.training.pt.max_len,
-        "batch_size": config.training.pt.batch_size,
-        "learning_rate": config.training.pt.learning_rate,
-        "muon_learning_rate": config.training.pt.muon_learning_rate,
-    })
+from src.common.monitoring.manifests.stages.pt import PTManifest
+from src.common.monitoring.manifests.writer import atomic_write_json
+from src.common.monitoring.idempotence import get_manifest_path
+from src.common.monitoring.mlflow import setup_mlflow
 
 
-def main():
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s | %(levelname)s | %(message)s")
-    logger = logging.getLogger(__name__)
-    
-    config = get_config()
+def run_pt(config, config_hash: str, logger):
+    """Функция обучения Pre-training. Вызывается из train_pipeline.py."""
     env = config.env
     device = resolve_device()
     logger.info(f"Device: {get_device_info(device)}")
@@ -109,7 +88,8 @@ def main():
         if step % 10 == 0:
             tokens_sec = metrics.get("tokens", 0) / elapsed if elapsed > 0 else 0
             logger.info(f"Step {step} | loss={loss:.4f} | lr={lr:.2e} | grad={grad_norm:.2f} | {tokens_sec:.0f} tok/s")
-        mlflow.log_metrics({"train_loss": loss, "lr": lr, "grad_norm": grad_norm}, step=step)
+        if step % 10 == 0:
+            mlflow.log_metrics({"train_loss": loss, "lr": lr, "grad_norm": grad_norm}, step=step)
 
     def checkpoint_fn(step, loss):
         save_checkpoint(model, optimizer, step, loss, checkpoint_dir)
@@ -120,8 +100,7 @@ def main():
         total_loss = 0.0
         with torch.no_grad():
             for i, batch in enumerate(val_loader):
-                if i > 50:  # ограничим 50 батчами для скорости
-                    break
+                if i > 50: break
                 batch = {k: v.to(device) for k, v in batch.items()}
                 total_loss += eval_step(model, batch)
         avg_loss = total_loss / min(len(val_loader), 50)
@@ -132,7 +111,9 @@ def main():
 
     # 7. Запуск
     logger.info(f"Training from {start_step} to {config.training.pt.max_steps}...")
-    run_training_loop(
+    start_time = time.time()  
+    
+    results = run_training_loop(
         start_step=start_step,
         max_steps=config.training.pt.max_steps,
         warmup_steps=config.training.pt.warmup_steps,
@@ -150,9 +131,30 @@ def main():
         eval_fn=eval_fn,
     )
     
+    elapsed_hours = (time.time() - start_time) / 3600
+    
     mlflow.end_run()
     logger.info("Training completed!")
 
+    # 8. Манифест
+    manifest = PTManifest(
+        config_hash=config_hash,
+        dataset_path=str(env.pt_dataset_dir),
+        total_tokens=results["total_tokens"],  
+        total_steps=results["total_steps"],    
+        final_loss=results["final_loss"],    
+        duration_hours=elapsed_hours,
+        batch_size=config.training.pt.batch_size,
+        learning_rate=config.training.pt.learning_rate,
+        gradient_accumulation_steps=config.training.pt.gradient_accumulation_steps,
+        context_length=config.training.pt.max_len,
+        weight_decay=config.training.pt.weight_decay,
+        warmup_steps=config.training.pt.warmup_steps,
+        max_lr=config.training.pt.learning_rate,
+        min_lr=config.training.pt.min_learning_rate,
+        total_tokens_processed=results["total_tokens"],
+    )
 
-if __name__ == "__main__":
-    main()
+    manifest_path = get_manifest_path("pt", env.manifests_dir)
+    atomic_write_json(manifest_path, manifest)
+    logger.info(f"Manifest saved to {manifest_path}")

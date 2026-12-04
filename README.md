@@ -1,210 +1,154 @@
 # Пайплайн обучения LLM
 
-## Цель
+Второй проект трилогии. Гибкий и эффективный пайплайн для обучения генеративной языковой модели (LLM) с нуля, включая этапы предобучения (Pre-training), инструктирования (SFT) и обучения с подкреплением (RLFT). 
 
--
+Принимает на вход оптимизированные бинарные датасеты и токенизатор, подготовленные первым проектом: [data_for_llm](https://github.com/Gigilocha/data_for_llm).
 
----
+## 🎯 Цель
 
-## Входные / выходные данные 
+Предоставить полностью контролируемый, прозрачный и производительный процесс обучения языковых моделей. Проект избавлен от "магических" черных ящиков: архитектура модели, цикл обучения и система мониторинга реализованы явно, что дает полный контроль над каждым аспектом тренировки.
 
--
+## ✨ Ключевые особенности
 
----
+- **3 этапа обучения**: Pre-training (PT), Supervised Fine-Tuning (SFT) и Reinforcement Learning Fine-Tuning (RLFT).
+- **Собственная архитектура Transformer**: Прозрачная реализация с нуля (`Multi-Head Attention`, `MLP`, `Transformer Block`) без излишних абстракций.
+- **Продвинутый мониторинг**: Архитектура Observer (Publisher-Subscriber) через `MetricsBus`. Логи, MLflow, прогресс-бары с ETA и финальные манифесты собираются асинхронно и изолированно от тренировочного цикла.
+- **Идемпотентность и Resume**: Умная система чекпоинтов и манифестов позволяет пропускать уже завершенные этапы или возобновлять обучение с последнего сохраненного шага без потери прогресса.
+- **Высокая производительность чтения**: Загрузка плоских бинарных файлов (`data.bin`) с навигацией через `index.parquet` (результат работы `data_for_llm`), что обеспечивает максимальную скорость подачи данных в GPU.
+- **Современный стек**: Управление зависимостями через `uv`, строгая типизация через Pydantic, конфигурация через YAML.
+
+## 🔄 Связь с проектом data_for_llm
+
+Этот проект является логическим продолжением [data_for_llm](https://github.com/Gigilocha/data_for_llm). 
+Входные данные генерируются первым проектом и помещаются в директорию `inputs/` данного репозитория:
+- Токенизатор (`inputs/tokenizer/`)
+- Бинарные датасеты (`inputs/datasets/{pt,sft,rlft}/{train,val}/data.bin` + `index.parquet`)
+
+## 🏗 Структура проекта
 
 ## 📁 Структура проекта
 ### Дерево логики проекта
 ```
 project_root/
-│
-├── configs/                          # ⚙️ Конфиги (Pydantic + YAML)
-│   ├── model_config.yaml             # Архитектура модели
-│   ├── training_config.yaml          # Гиперпараметры обучения
-│   └── monitoring_config.yaml        # Настройки мониторинга (логирование, MLflow, ETA)
-│
-├── inputs/                           # 📥 Входные данные
-│   ├── datasets/
-│   │   ├── pt/{train,val}/           # Pre-training: data.bin + index.parquet
-│   │   ├── sft/{train,val}/          # Supervised Fine-Tuning
-│   │   └── rlft/{train,val}/         # Reinforcement Learning Fine-Tuning
-│   └── tokenizer/                    # Токенизатор
-│
-├── scripts/                          # 🚀 Точки входа (CLI)
-│   ├── run_pt.py
-│   ├── run_sft.py
-│   └── run_rlft.py
-│
+├── configs/ # ⚙️ Конфиги (Pydantic + YAML)
+│ ├── model_config.yaml # Архитектура модели
+│ ├── training_config.yaml # Гиперпараметры обучения
+│ └── monitoring_config.yaml # Настройки мониторинга (логирование, MLflow, ETA)
+├── inputs/ # 📥 Входные данные (из data_for_llm)
+│ ├── datasets/ # pt/, sft/, rlft/ с подпапками train/ и val/
+│ └── tokenizer/ # tokenizer.json и конфиги
+├── scripts/ # 🚀 Точки входа (CLI)
+│ ├── run_pt.py
+│ ├── run_sft.py
+│ └── run_rlft.py
 ├── src/
-│   ├── common/                       # 🧩 Общая инфраструктура
-│   │   ├── monitoring/               # 📊 Мониторинг (см. ниже)
-│   │   ├── config.py                 # Загрузка конфигов
-│   │   ├── device.py                 # Выбор устройства (CPU/GPU/MPS)
-│   │   └── paths.py                  # Пути проекта
-│   │
-│   ├── dataset/
-│   │   └── dataloader.py             # Загрузка бинарных данных + индексов
-│   │
-│   ├── model/                        # 🧠 Архитектура модели
-│   │   ├── transformer.py            # Главная модель
-│   │   ├── transformer_block.py      # Один блок (Attention + MLP)
-│   │   ├── attention.py              # Multi-Head Attention
-│   │   ├── mlp.py                    # Feed-Forward
-│   │   └── build_model.py            # Фабрика модели
-│   │
-│   └── training/                     # 🎓 Обучение
-│       ├── PT/                       # Pre-training (свой loop, если нужно)
-│       ├── SFT/                      # SFT
-│       ├── RLFT/                     # RLFT (PPO/DPO/KTO)
-│       ├── loop.py                   # Общий тренировочный цикл
-│       ├── checkpoint.py             # Сохранение/загрузка чекпоинтов
-│       ├── optimizer.py              # AdamW + fused
-│       └── lr_schedule.py            # Cosine + warmup
-│
-├── outputs/                          # 📤 Результаты (создаётся автоматически)
-│   ├── checkpoints/{pt,sft,rlft}/    # checkpoint_N.pt
-│   ├── manifests/{pt,sft,rlft}.json  # Сводка по стадии + skip-маркер
-│   ├── logs/{pt,sft,rlft}.log        # Логи (console + file)
-│   ├── mlflow/mlruns/                # MLflow tracking
-│   └── final/
-│       ├── model/                    # Готовая модель + tokenizer
-│       └── manifest.json             # Итоговое описание обучения
-│
-├── tests/                            # 🧪 Тесты
-├── .env                              # Переменные окружения
-├── .gitignore
-├── pyproject.toml
-└── README.md
+│ ├── common/ # 🧩 Инфраструктура (config, device, paths, monitoring)
+│ ├── dataset/ # 📦 Dataloader для бинарных данных + индексов
+│ ├── model/ # 🧠 Архитектура (transformer, attention, mlp, build_model)
+│ └── training/ # 🎓 Циклы обучения (PT, SFT, RLFT, loop, checkpoint, optimizer)
+├── outputs/ # 📤 Результаты (создаётся автоматически)
+│ ├── checkpoints/ # Сохраненные веса модели
+│ ├── manifests/ # JSON-сводки по стадиям (для идемпотентности)
+│ ├── logs/ # Логи обучения
+│ ├── mlflow/ # Артефакты и метрики MLflow
+│ └── final/ # Готовая модель + итоговый manifest.json
+└── tests/ # 🧪 Unit и интеграционные тесты
 ```
 
-### Дерево директорий входных/выходных данных
+## 🚀 Быстрый старт
+
+1. **Установка зависимостей:**
 ```
-project_root/
-│
-├── inputs/                              # 📥 ВХОДНЫЕ ДАННЫЕ
-│   ├── datasets/
-│   │   ├── pt/                          # Данные для pretraining
-│   │   │   ├── train/
-│   │   │   |   ├── data.bin             # Плоский бинарный файл данных
-│   │   │   |   └── index.parquet        # Файл индексов документов внутри бинарного файла
-|   |   |   └── val/
-|   |   |       ├── data.bin
-|   |   |       └── index.parquet
-│   │   ├── sft/                         # Данные для SFT
-│   │   │   ├── train/
-│   │   │   |   ├── data.bin
-│   │   │   |   └── index.parquet
-|   |   |   └── val/
-|   |   |       ├── data.bin
-|   |   |       └── index.parquet
-│   │   └── rlft/                        # Данные для RLFT
-│   │   │   ├── train/
-│   │   │   |   ├── data.bin
-│   │   │   |   └── index.parquet
-|   |   |   └── val/
-|   |   |       ├── data.bin
-|   |   |       └── index.parquet
-│   │
-│   └── tokenizer/                       # Токенизатор
-│       ├── tokenizer.json
-│       └── tokenizer_config.json
-│
-└── outputs/                             # 📤 ВЫХОДНЫЕ ДАННЫЕ
-    │
-    ├── checkpoints/                     # 💾 Чекпоинты обучения
-    │   ├── pt/
-    │   │   ├── checkpoint_100.pt
-    │   │   ├── checkpoint_500.pt
-    │   │   └── checkpoint_1000.pt           
-    │   ├── sft/
-    │   │   ├── checkpoint_50.pt
-    │   │   └── checkpoint_100.pt
-    │   └── rlft/
-    │       └── checkpoint_10.pt
-    │
-    ├── manifests/                       # 📋 Манифесты стадий (используются так-же и для идемпотентности, пишутся при завершении стадии)
-    │   ├── pt.json
-    │   ├── sft.json
-    │   └── rlft.json
-    │
-    ├── logs/                            # 📝 Логи обучения
-    │   ├── pt/
-    |   |   ├── 2026-12-04_10-30-00.log  # Отдельные логи запусков по дате
-    |   |   └── 2026-12-05_14-00-00.log
-    │   ├── sft_train.log
-    │   └── rlft_train.log
-    │
-    ├── mlflow/                          # 📊 MLflow tracking
-    │   └── mlruns/
-    │       └── ...
-    │
-    └── final/                           # 🎯 Финальная модель
-        ├── model/
-        │   ├── config.json
-        │   ├── pytorch_model.bin
-        │   └── tokenizer.json
-        └── manifest.json
+uv sync
 ```
 
----
+2. **Настройка окружения:**
+   Создайте файл `.env` в корне проекта (при необходимости укажите переменные для MLflow или пути к данным).
 
-## Мониторинг 
+3. **Подготовка данных:**
+   Убедитесь, что в папке `inputs/` находятся сгенерированные первым проектом файлы:
+   - `inputs/datasets/pt/train/data.bin` и `index.parquet`
+   - `inputs/tokenizer/tokenizer.json`
 
-Мониторинг построен по паттерну Observer (Publisher-Subscriber): тренировочный цикл публикует события, а независимые sinks их потребляют. Это убирает дублирование кода и позволяет добавлять новые потребители без изменения цикла обучения.
+4. **Настройка конфигураций:**
+   Отредактируйте файлы в папке `configs/` под ваши задачи:
+   - `model_config.yaml`: размерность, количество слоев, голов внимания и т.д.
+   - `training_config.yaml`: learning rate, batch size, расписание (cosine + warmup).
+   - `monitoring_config.yaml`: частота логирования и настройки MLflow.
 
-```
-┌─────────────────────────────────────────────────────────────────┐
-│                     TRAINING LOOP                               │
-│                                                                 │
-│   bus.log_step(step, weight=tokens,                             │
-│       train/loss=loss, train/lr=lr,                             │
-│       **probe_gradients(model),                                 │
-│       **probe_memory(),                                         │
-│       **step_timer.tick(tokens))                                │
-└────────────────────────────┬────────────────────────────────────┘
-                             │
-                             ▼
-                    ┌────────────────┐
-                    │   MetricsBus   │  ← раздача + изоляция ошибок
-                    └───────┬────────┘
-                            │
-        ┌───────────────────┼───────────────────┬──────────────────┐
-        ▼                   ▼                   ▼                  ▼
-┌───────────────┐  ┌────────────────┐  ┌─────────────────┐  ┌──────────────┐
-│ ConsoleSink   │  │  MLflowSink    │  │ ManifestSink    │  │ ProgressSink │
-│ (консоль+файл)│  │ (графики)      │  │ (сводка в конце)│  │ (tqdm+ETA)   │
-└───────────────┘  └────────────────┘  └─────────────────┘  └──────────────┘
-```
+5.  **Запуск обучения:**
+   ```
+   # Предобучение (Pre-training)
+   uv run scripts/run_pt.py
 
-### Файлы мониторинга
-```
-src/common/monitoring/
-│
-├── schema.py              # StepEvent, EvalEvent, StageContext — контракты данных
-├── aggregators.py         # Sum, Mean, Max, Min, Last + MetricAccumulator
-├── bus.py                 # MetricsBus — раздача событий по sinks
-├── timing.py              # StageTimer (resume-aware), StepTimer (EMA + ETA)
-├── probes.py              # probe_gradients(), probe_memory() — чистые функции
-├── logger.py              # настройка logging (StreamHandler + RotatingFileHandler)
-├── idempotence.py         # skip по манифесту, resume по чекпоинту
-│
-├── sinks/
-│   ├── base.py            # интерфейс MetricsSink
-│   ├── console.py         # → logging (консоль + файл), троттлинг по шагам
-│   ├── mlflow_sink.py     # → mlflow.log_metrics / params / artifacts
-│   ├── manifest_sink.py   # → MetricAccumulator → сводка стадии
-│   └── progress.py        # → tqdm + ETA по токенам
-│
-└── manifest/
-    ├── base.py            # BaseStageManifest (общие поля)
-    ├── pt.py              # PTManifest (context_length, warmup_steps, ...)
-    ├── sft.py             # SFTManifest (num_epochs, packing_enabled, ...)
-    ├── rlft.py            # RLFTManifest (algorithm, kl_coeff, reward, ...)
-    ├── final.py           # FinalManifest + StageSummary
-    ├── manager.py         # ManifestCollector (сбор метрик в памяти)
-    └── writer.py          # атомарная запись JSON (tmp → rename)
+   # Дообучение на размеченных данных (Supervised Fine-Tuning)
+   uv run scripts/run_sft.py
+
+   # Обучение с подкреплением (RLFT)
+   uv run scripts/run_rlft.py
+   ```
+
+## 📊 Система мониторинга
+
+Мониторинг построен по паттерну Наблюдатель (Observer). Тренировочный цикл публикует события, а независимые приемники (sinks) их потребляют. Это устраняет дублирование кода и позволяет добавлять новые метрики без изменения основного цикла обучения.
+
+```mermaid
+graph TD
+    A[TRAINING LOOP] -->|log_step: loss, lr, grad, memory| B(MetricsBus)
+    B --> C[ConsoleSink<br>Консоль + файл с троттлингом]
+    B --> D[MLflowSink<br>Графики, параметры, артефакты]
+    B --> E[ManifestSink<br>Агрегация и сводка в JSON]
+    B --> F[ProgressSink<br>tqdm + расчет ETA по токенам]
+    
+    style A fill:#f9f,stroke:#333,stroke-width:2px
+    style B fill:#bbf,stroke:#333,stroke-width:2px
+    style C fill:#bfb,stroke:#333,stroke-width:2px
+    style D fill:#bfb,stroke:#333,stroke-width:2px
+    style E fill:#bfb,stroke:#333,stroke-width:2px
+    style F fill:#bfb,stroke:#333,stroke-width:2px
 ```
 
-### Запуск mlflow
+### Просмотр метрик в MLflow
 ```
-uv run mlflow ui --backend-store-uri sqlite:///E:/AI_project/llm/outputs/mlflow/mlflow.db
+uv run mlflow ui --backend-store-uri sqlite:///outputs/mlflow/mlflow.db
 ```
+
+## 🧪 Тестирование
+```
+# Запуск всех тестов
+pytest
+
+# Запуск с подробным выводом
+pytest -v
+```
+
+## 📂 Структура входных и выходных данных
+
+### Входные данные (inputs/)
+```
+inputs/
+├── datasets/
+│   ├── pt/train/       # data.bin, index.parquet (Pre-training)
+│   ├── sft/train/      # data.bin, index.parquet (SFT)
+│   └── rlft/train/     # data.bin, index.parquet (RLFT)
+└── tokenizer/          # tokenizer.json, tokenizer_config.json
+```
+
+### Выходные данные (outputs/)
+```
+outputs/
+├── checkpoints/        # checkpoint_N.pt (разбито по этапам pt/sft/rlft)
+├── manifests/          # pt.json, sft.json, rlft.json (для resume/skip логики)
+├── logs/               # Логи с таймстампами
+├── mlflow/             # Трекинг экспериментов
+└── final/              # Готовая к инференсу модель + итоговый manifest.json
+```
+
+## 📝 Лицензия
+
+MIT
+
+
+## 👤 Автор
+
+Gigilocha 
